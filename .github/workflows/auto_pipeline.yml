@@ -1,0 +1,78 @@
+name: Internal Link Automation Pipeline
+
+on:
+  # Runs automatically every Monday at 03:00 UTC (08:30 AM IST)
+  schedule:
+    - cron: "0 3 * * 1"
+
+  # Lets you run any domain on demand straight from the GitHub Actions tab
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: "Target domain to crawl/process (e.g. saleshandy.com)"
+        required: true
+        default: "saleshandy.com"
+        type: string
+      mode:
+        description: "Which stages to run"
+        required: true
+        default: "full"
+        type: choice
+        options:
+          - full
+          - pipeline_only
+          - verify_only
+      pipeline_limit:
+        description: "Max candidate pairs to process (0 = process all queued pairs)"
+        required: true
+        default: "50"
+        type: string
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Phase 1 — Crawl sitemap & store new pages
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
+        run: |
+          DOMAIN="${{ inputs.domain || 'saleshandy.com' }}"
+          python run.py "$DOMAIN"
+
+      - name: Phase 2a — Generate embeddings for new pages
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'full' }}
+        run: |
+          python -m engine.embeddings
+
+      - name: Phase 2b — Run AI link matching & scoring pipeline
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'full' || inputs.mode == 'pipeline_only' }}
+        run: |
+          DOMAIN="${{ inputs.domain || 'saleshandy.com' }}"
+          LIMIT="${{ inputs.pipeline_limit || '50' }}"
+          python -m engine.pipeline "$DOMAIN" --limit "$LIMIT"
+
+      - name: Phase 4 — Verify approved links on live site
+        if: ${{ github.event_name == 'schedule' || inputs.mode == 'full' || inputs.mode == 'verify_only' }}
+        run: |
+          DOMAIN="${{ inputs.domain || 'saleshandy.com' }}"
+          python -m workflow.verification "$DOMAIN"
